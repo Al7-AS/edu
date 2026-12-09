@@ -173,6 +173,7 @@ function render() {
   };
   (V[VIEW] || renderHome)();
   window.scrollTo(0, 0);
+  if (typeof syncBotLaunch === 'function') syncBotLaunch();
 }
 function go(v) { VIEW = v; render(); }
 
@@ -446,6 +447,21 @@ function botPanel() {
   </section>
   <button class="bot-launch" id="botLaunch" onclick="openBot()"><span class="launch-ico">&lt;/&gt;</span> اسأل المساعد الذكي</button>`;
 }
+/* keep the floating assistant button off the sign-in card on small screens */
+function syncBotLaunch() {
+  const l = document.querySelector('#botLaunch');
+  if (!l) return;
+  const card = document.querySelector('.student-entry');
+  if (!card) { l.style.visibility = ''; return; }
+  const a = l.getBoundingClientRect(), b = card.getBoundingClientRect();
+  if (!b.height || !a.height) { l.style.visibility = ''; return; }
+  const overlap = a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+  l.style.visibility = overlap ? 'hidden' : '';
+  l.style.pointerEvents = overlap ? 'none' : '';
+}
+window.addEventListener('scroll', () => { if (typeof syncBotLaunch === 'function') syncBotLaunch(); }, { passive: true });
+window.addEventListener('resize', () => { if (typeof syncBotLaunch === 'function') syncBotLaunch(); });
+
 function openBot() {
   const p = $('#botPanel'), l = $('#botLaunch');
   if (!p) return;

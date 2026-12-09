@@ -300,3 +300,10 @@ body.modal-open{overflow:hidden}
 .preview-foot{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,.07)}
 .preview-foot .muted{max-width:58ch}
 .preview-foot button{flex-shrink:0}
+
+/* floating assistant button: keep it off the sign-in card on phones */
+@media (max-width:560px){
+  .bot-launch{padding:10px 14px;font-size:12.5px;gap:7px;bottom:12px;left:12px;border-radius:26px}
+  .bot-launch .launch-ico{font-size:11px;padding:2px 6px}
+  body[data-view="home"] #app{padding-bottom:96px}
+}
