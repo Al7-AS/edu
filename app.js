@@ -1485,18 +1485,106 @@ function parseQuestions(text) {
     return { q: p[0], opts: p.slice(1, 5).filter(Boolean), correct: Math.max(0, (parseInt(p[5]) || 1) - 1) };
   }).filter(q => q.q && q.opts.length >= 2 && q.correct < q.opts.length);
 }
-function parseExam(text) {
-  const t = String(text || '').trim();
-  if (t.startsWith('[')) {
-    try {
-      return JSON.parse(t).map(x => ({
-        q: String(x.q || x.question || ''),
-        opts: (x.opts || x.options || []).map(String),
-        correct: Math.max(0, (Number(x.correct) || 1) - 1)
-      })).filter(q => q.q && q.opts.length >= 2 && q.correct < q.opts.length);
-    } catch (e) { return []; }
+function examAnswerIndex(x, opts, zeroBasedCorrect) {
+  if (!x || !opts || !opts.length) return null;
+  const num = v => (v === null || v === undefined || v === '' ? null : Number(v));
+  let idx = null;
+  const a = num(x.answerIndex !== undefined ? x.answerIndex : x.correctIndex);
+  if (a !== null && !Number.isNaN(a)) idx = a;
+  else if (x.answer !== undefined && x.answer !== null && x.answer !== '') {
+    const n = Number(x.answer);
+    if (!Number.isNaN(n)) idx = n < opts.length ? n : n - 1;
+    else idx = opts.findIndex(o => o === String(x.answer).trim());
+  } else if (x.correct !== undefined && x.correct !== null && x.correct !== '') {
+    const n = Number(x.correct);
+    if (!Number.isNaN(n)) idx = zeroBasedCorrect ? n : n - 1;
   }
-  return parseQuestions(text);
+  if (idx === null || Number.isNaN(idx) || idx < 0 || idx >= opts.length) return null;
+  return idx;
+}
+/* ملف الامتحان (للطلاب): أسئلة واختيارات، وممكن يحمل إجابات جوّاه كمان */
+function parseExamPaper(text) {
+  const t = String(text || '').trim();
+  let arr = [], title = '';
+  try {
+    const j = JSON.parse(t);
+    if (Array.isArray(j)) arr = j;
+    else {
+      title = String(j.title || j.name || j.exam || '').trim();
+      arr = Array.isArray(j.questions) ? j.questions : (Array.isArray(j.exam) ? j.exam : []);
+    }
+  } catch (e) { return { title: '', questions: [] }; }
+  const zero = arr.some(x => x && Number(x.correct) === 0);
+  const questions = arr.map(x => {
+    if (!x || typeof x !== 'object') return null;
+    const q = String(x.q || x.question || x.text || '').trim();
+    const raw = x.opts || x.options || x.answers || x.choices || [];
+    const opts = (Array.isArray(raw) ? raw : []).map(o => (typeof o === 'string' ? o : String((o && (o.text || o.label || o.value)) || '')).trim()).filter(Boolean);
+    if (!q || opts.length < 2) return null;
+    const item = { q, opts };
+    const k = examAnswerIndex(x, opts, zero);
+    if (k !== null) item.correct = k;
+    return item;
+  }).filter(Boolean);
+  return { title, questions };
+}
+function parseExam(text) { return parseExamPaper(text).questions; }
+/* ملف الإجابات (للمنصة): {"title":"...","answers":[1,3,2,...]} بترتيب الأسئلة، أو [{"q":1,"correct":1}] */
+function parseAnswerKey(text) {
+  const t = String(text || '').trim();
+  let j = null;
+  try { j = JSON.parse(t); } catch (e) { return { title: '', answers: [] }; }
+  let title = '', list = [];
+  if (Array.isArray(j)) list = j;
+  else if (j && typeof j === 'object') {
+    title = String(j.title || j.name || j.exam || '').trim();
+    list = j.answers || j.key || j.answerKey || j.correct || [];
+  }
+  if (!Array.isArray(list)) return { title, answers: [] };
+  const zero = list.some(a => a && typeof a === 'object' && Number(a.correct) === 0);
+  const answers = list.map((a, i) => {
+    if (typeof a === 'number') return { order: i + 1, index: a >= 1 ? a - 1 : a, why: '' };
+    if (typeof a === 'string' && /^\d+$/.test(a.trim())) return { order: i + 1, index: Number(a.trim()) - 1, why: '' };
+    if (a && typeof a === 'object') {
+      let idx = null;
+      const pick = v => (v === null || v === undefined || v === '' ? null : Number(v));
+      const ai = pick(a.answerIndex !== undefined ? a.answerIndex : a.correctIndex);
+      if (ai !== null && !Number.isNaN(ai)) idx = ai;
+      else {
+        const c = pick(a.correct !== undefined ? a.correct : a.answer);
+        if (c !== null && !Number.isNaN(c)) idx = zero ? c : c - 1;
+      }
+      const ord = Number(a.q || a.order || a.question || a.num || (i + 1));
+      return { order: Number.isNaN(ord) ? i + 1 : ord, index: idx, why: String(a.explanation || a.why || a.reason || '') };
+    }
+    return { order: i + 1, index: null, why: '' };
+  });
+  return { title, answers };
+}
+function examHasKey(ex) {
+  return !!ex && Array.isArray(ex.questions) && ex.questions.length > 0 &&
+    ex.questions.every(q => typeof q.correct === 'number' && q.correct >= 0 && q.correct < q.opts.length);
+}
+function applyExamKey(cid, key) {
+  const exs = DB.exams.filter(e => e.courseId === cid);
+  if (!exs.length) return { ok: false, msg: 'مفيش امتحان مرفوع في الكورس ده' };
+  let ex = null;
+  if (key.title) {
+    ex = exs.find(e => e.title.trim() === key.title.trim()) ||
+      exs.find(e => e.title.includes(key.title) || key.title.includes(e.title)) || null;
+  }
+  if (!ex) ex = exs.filter(e => !examHasKey(e)).slice(-1)[0] || exs[exs.length - 1];
+  let applied = 0;
+  key.answers.forEach((a, i) => {
+    const q = ex.questions[(a.order ? a.order : i + 1) - 1];
+    if (!q) return;
+    if (typeof a.index === 'number' && a.index >= 0 && a.index < q.opts.length) { q.correct = a.index; applied++; }
+    if (a.why) q.why = a.why;
+  });
+  if (!applied) return { ok: false, msg: 'ملف الإجابات مش متوافق مع أسئلة الامتحان (عدد الأسئلة أو ترتيبها)' };
+  ex.keyApplied = examHasKey(ex);
+  save();
+  return { ok: true, msg: 'تم تحميل مفتاح الإجابات (' + applied + ' سؤال) على امتحان «' + ex.title + '»', exam: ex };
 }
 function examsTab(c) {
   const exs = DB.exams.filter(e => e.courseId === c.id);
@@ -1508,6 +1596,12 @@ function examsTab(c) {
       <div><b>اسحب ملف الامتحان هنا</b> أو <span style="color:var(--acc2)">اختار ملف</span></div>
       <small class="muted">.txt بالصيغة: السؤال | اختيار1 | اختيار2 | اختيار3 | اختيار4 | رقم الإجابة الصحيحة · أو ملف .json</small>
     </label>
+    <label class="drop" id="dropK" ondragover="dragOn(event,'dropK')" ondragleave="dragOff('dropK')" ondrop="dropExamKey(event,'${c.id}')">
+      <input type="file" accept=".json,.txt" hidden onchange="uploadExamKey(this.files[0],'${c.id}')">
+      <div class="drop-ico">✓</div>
+      <div><b>ملف الإجابات (للمنصة)</b> أو <span style="color:var(--acc2)">اختار ملف</span></div>
+      <small class="muted">.json فيه <bdi dir="ltr" style="unicode-bidi:isolate;display:inline-block">{"title":"عنوان الامتحان","answers":[1,3,2,...]}</bdi> بترتيب الأسئلة، والأرقام من ١ لـ ٤</small>
+    </label>
     <div class="card">
       <details class="fmt"><summary class="muted" style="cursor:pointer">أو اكتب الامتحان يدوي</summary>
         <input id="exTitle" placeholder="عنوان الامتحان" style="margin:12px 0">
@@ -1517,6 +1611,7 @@ function examsTab(c) {
     </div>
     <div class="grid">${exs.map((ex, i) => `<div class="card" style="--d:${(i % 6) * .04}s">
       <h3>${esc(ex.title)}</h3><p class="muted small">${ex.questions.length} سؤال · ${DB.grades.filter(g => g.examId === ex.id).length} تسليم</p>
+      <p class="small" style="margin:6px 0 0">${examHasKey(ex) ? '<span class="pill ok">مفتاح الإجابات محمّل</span>' : '<span class="pill bad">مفتاح الإجابات مش محمّل</span>'}</p>
       <div class="row"><button class="sm" onclick="ST.gradeExam='${ex.id}';render()">الدرجات</button>
         <button class="ghost sm danger-txt" onclick="delExam('${ex.id}')">حذف</button></div></div>`).join('') || '<p class="muted">لا توجد امتحانات.</p>'}</div>
     ${grades}`;
@@ -1524,12 +1619,28 @@ function examsTab(c) {
 function uploadExam(file, cid) {
   if (!file) return;
   file.text().then(text => {
-    const qs = parseExam(text);
-    if (!qs.length) return toast('الملف مش بالصيغة الصحيحة');
-    DB.exams.push({ id: uid(), courseId: cid, title: file.name.replace(/\.[^.]+$/, ''), questions: qs });
-    save(); toast('تم رفع الامتحان (' + qs.length + ' سؤال)'); render();
+    const paper = parseExamPaper(text);
+    if (!paper.questions.length) return toast('الملف مش بالصيغة الصحيحة');
+    const title = paper.title || file.name.replace(/\.[^.]+$/, '');
+    const ex = { id: uid(), courseId: cid, title, questions: paper.questions };
+    ex.keyApplied = examHasKey(ex);
+    DB.exams.push(ex);
+    save();
+    toast('تم رفع الامتحان (' + paper.questions.length + ' سؤال)' + (ex.keyApplied ? '' : ' · ارفع ملف الإجابات عشان التصحيح يشتغل'));
+    render();
   });
 }
+function uploadExamKey(file, cid) {
+  if (!file) return;
+  file.text().then(text => {
+    const key = parseAnswerKey(text);
+    if (!key.answers.length) return toast('ملف الإجابات مش بالصيغة الصحيحة');
+    const r = applyExamKey(cid, key);
+    toast(r.msg);
+    render();
+  });
+}
+function dropExamKey(e, cid) { e.preventDefault(); dragOff('dropK'); uploadExamKey(e.dataTransfer.files[0], cid); }
 function dropExam(e, cid) { e.preventDefault(); dragOff('dropE'); uploadExam(e.dataTransfer.files[0], cid); }
 function addExamManual(cid) {
   const title = $('#exTitle').value.trim();
@@ -2205,6 +2316,7 @@ function studentExams(cid) {
 function submitExam(exId) {
   const ex = DB.exams.find(e => e.id === exId);
   if (!ex) return;
+  if (!examHasKey(ex)) { toast('الامتحان مش جاهز للتصحيح · مفتاح الإجابات لسه ما اتحمّلش. كلّم إدارة المنصة.'); return; }
   let score = 0;
   const missing = [];
   ex.questions.forEach((q, i) => {
